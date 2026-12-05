@@ -1,20 +1,12 @@
-from pathlib import Path
-import joblib
-import numpy as np
-from sklearn.semi_supervised import LabelSpreading
-from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import LogisticRegression
-from .features import NAMES, extract, parse_url, lexical_risk
-from .fuzzy import infer, verdict
-
 import math
 from datetime import datetime, timezone
 from pathlib import Path
 import joblib
 import numpy as np
-from sklearn.semi_supervised import LabelSpreading
-from sklearn.preprocessing import StandardScaler
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
+from sklearn.semi_supervised import LabelSpreading
 from .features import NAMES, FEATURE_INFO, extract, parse_url, lexical_risk
 from .fuzzy import infer, verdict, binary_class
 
@@ -49,26 +41,50 @@ class Detector:
         self.graph = LabelSpreading(kernel='rbf', gamma=self.gamma, alpha=self.alpha, max_iter=200)
         self.graph.fit(self.x, self.visible_y)
         
-        # Fair labeled-data budget for baseline; graph also sees unlabeled features.
+        # Fair labeled-data budget for supervised baselines; graph also sees unlabeled features.
         known = self.visible_y != -1
         self.baseline = LogisticRegression(max_iter=1000, random_state=seed).fit(self.x[known], self.y[known])
+        self.rf = RandomForestClassifier(
+            n_estimators=200,
+            max_depth=14,
+            min_samples_leaf=2,
+            class_weight='balanced',
+            random_state=seed,
+        ).fit(self.x[known], self.y[known])
         return self
 
     def predict(self, url, k_neighbors=6):
         canonical, host = parse_url(url)
         f = extract(canonical)
         x = self.scaler.transform([[f[n] for n in NAMES]])
-        p = float(self.graph.predict_proba(x)[0, list(self.graph.classes_).index(1)])
-        if not np.isfinite(p):
-            raise ValueError('URL is outside model support; no reliable graph score is available.')
-        
-        lexical, signals = lexical_risk(f)
-        score, rules = infer(p, lexical)
-        
-        # Compute distances across all training nodes in standardized feature space
-        distances = np.linalg.norm(self.x - x[0], axis=1)
+
+        # Compute distances & RBF kernel weights safely without 0/0 NaN division warnings
+        sq_dists = np.sum((self.x - x[0]) ** 2, axis=1)
+        distances = np.sqrt(sq_dists)
         k = min(len(self.hosts), max(3, int(k_neighbors)))
         ids = np.argsort(distances)[:k]
+
+        gamma = getattr(self, 'gamma', 0.08)
+        phish_col = list(self.graph.classes_).index(1)
+        node_phish_probs = self.graph.label_distributions_[:, phish_col]
+        rbf_weights = np.exp(-gamma * sq_dists)
+        w_sum = float(np.sum(rbf_weights))
+        if w_sum > 1e-12:
+            p = float(np.dot(rbf_weights, node_phish_probs) / w_sum)
+        else:
+            # Inverse-distance fallback when query is far outside RBF bandwidth
+            inv_d = 1.0 / (distances[ids] + 1e-6)
+            p = float(np.dot(inv_d, node_phish_probs[ids]) / np.sum(inv_d))
+
+        p = max(0.0, min(1.0, p))
+        rf_prob = (
+            float(self.rf.predict_proba(x)[0, 1])
+            if hasattr(self, 'rf') and self.rf is not None
+            else float(self.baseline.predict_proba(x)[0, 1])
+        )
+
+        lexical, signals = lexical_risk(f)
+        score, rules = infer(p, lexical)
         
         neighbors = []
         graph_nodes = [{
@@ -168,6 +184,7 @@ class Detector:
             'verdict': verdict(score),
             'predicted_class': binary_class(score),
             'graph_score': round(p * 100, 2),
+            'rf_score': round(rf_prob * 100, 2),
             'lexical_score': round(lexical * 100, 2),
             'explanation_summary': explanation_summary,
             'features': f,

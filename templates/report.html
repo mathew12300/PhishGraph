@@ -42,7 +42,7 @@
           {{ scan.risk | round(1) }} <small style="font-size:16px;">/ 100</small>
         </div>
         <div class="badge-row" style="justify-content:center;">
-          <span class="badge {% if scan.verdict == 'High risk' %}badge-high{% elif scan.verdict == 'Review needed' %}badge-review{% else %}badge-low{% endif %}">
+          <span class="badge {% if scan.verdict in ('Phishing', 'High risk') %}badge-high{% elif scan.verdict in ('Suspicious', 'Review needed') %}badge-review{% else %}badge-low{% endif %}">
             {{ scan.verdict }}
           </span>
         </div>

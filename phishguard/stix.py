@@ -38,7 +38,7 @@ def generate_stix21_bundle(scan_records: List[Dict[str, Any]], bundle_title: str
     for item in scan_records:
         host = item.get('host', 'unknown.test')
         risk = item.get('risk_score', 0)
-        verdict = item.get('verdict', 'Review needed')
+        verdict = item.get('verdict', 'Suspicious')
 
         indicator_id = f"indicator--{uuid.uuid4()}"
         confidence = int(min(100, max(10, risk)))

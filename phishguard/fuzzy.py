@@ -175,9 +175,10 @@ def get_fuzzy_curves(num_points=50):
 
 
 def verdict(score):
-    return 'High risk' if score >= .65 else 'Review needed' if score >= .35 else 'Low risk'
+    """Three-level risk classification: Legitimate (<35%), Suspicious (35-64.9%), Phishing (>=65%)."""
+    return 'Phishing' if score >= .65 else 'Suspicious' if score >= .35 else 'Legitimate'
 
 
 def binary_class(score, threshold: float = 0.50) -> str:
     """Consistent binary classification label aligned with evaluation metrics."""
-    return 'Phishing' if float(score) >= threshold else 'Benign'
+    return 'Phishing' if float(score) >= threshold else 'Legitimate'

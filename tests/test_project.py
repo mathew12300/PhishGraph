@@ -24,7 +24,7 @@ class ProjectTests(unittest.TestCase):
         cls.report = train(cls.csv, cls.root / 'models', demo=True)
         cls.model = Detector.load(cls.root / 'models/detector.joblib')
         cls.db_path = cls.root / 'history.db'
-        cls.client = create_app(cls.model, cls.db_path).test_client()
+        cls.client = create_app(cls.model, cls.db_path, require_auth=False).test_client()
 
     @classmethod
     def tearDownClass(cls):
@@ -159,7 +159,7 @@ class ProjectTests(unittest.TestCase):
         res2 = self.client.get('/api/fuzzy/simulate?graph=0.8&lexical=0.8')
         self.assertEqual(res2.status_code, 200)
         self.assertGreaterEqual(res2.json['risk_score'], 65.0)
-        self.assertEqual(res2.json['verdict'], 'High risk')
+        self.assertEqual(res2.json['verdict'], 'Phishing')
 
     def test_dataset_validation(self):
         datasets_dir = self.root / 'datasets'
@@ -178,8 +178,8 @@ class ProjectTests(unittest.TestCase):
         from phishguard.database import clear_all_history
         clear_all_history(self.db_path)
         # Insert test records
-        insert_scan(self.db_path, host='test-alpha.com', risk=20.0, verdict='Low risk')
-        insert_scan(self.db_path, host='test-beta.com', risk=85.0, verdict='High risk')
+        insert_scan(self.db_path, host='test-alpha.com', risk=20.0, verdict='Legitimate')
+        insert_scan(self.db_path, host='test-beta.com', risk=85.0, verdict='Phishing')
 
         # Query with filter
         q_res = query_history(self.db_path, query='alpha', page=1, per_page=10)
@@ -187,7 +187,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(q_res['items'][0]['host'], 'test-alpha.com')
 
         # Verdict filter
-        v_res = query_history(self.db_path, verdict_filter='High risk')
+        v_res = query_history(self.db_path, verdict_filter='Phishing')
         self.assertEqual(v_res['total'], 1)
         self.assertEqual(v_res['items'][0]['host'], 'test-beta.com')
 

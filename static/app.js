@@ -9,6 +9,12 @@ window.$$ = sel => document.querySelectorAll(sel);
 const $ = window.$;
 const $$ = window.$$;
 
+function getBadgeClass(v) {
+  if (v === 'Phishing' || v === 'High risk') return 'badge-high';
+  if (v === 'Suspicious' || v === 'Review needed') return 'badge-review';
+  return 'badge-low';
+}
+
 const State = {
   activeSection: 'scanner',
   currentSingleResult: null,
@@ -61,6 +67,10 @@ async function api(path, options = {}) {
     options.body = JSON.stringify(options.body);
   }
   const response = await fetch(path, { ...options, headers });
+  if (response.status === 401) {
+    window.location.href = '/login';
+    throw new Error('Authentication required. Redirecting to sign in...');
+  }
   
   const cType = response.headers.get('content-type') || '';
   if (cType.includes('application/pdf') || cType.includes('text/csv')) {
@@ -309,14 +319,11 @@ function renderSingleResult(res) {
   
   const badge = $('verdict-badge');
   badge.textContent = res.verdict;
-  badge.className = 'badge ' + (
-    res.verdict === 'High risk' ? 'badge-high' :
-    res.verdict === 'Review needed' ? 'badge-review' : 'badge-low'
-  );
+  badge.className = 'badge ' + getBadgeClass(res.verdict);
 
   const classPill = $('predicted-class-pill');
   if (classPill) {
-    const cls = res.predicted_class || (res.risk_score >= 50 ? 'Phishing' : 'Benign');
+    const cls = res.predicted_class || (res.risk_score >= 50 ? 'Phishing' : 'Legitimate');
     classPill.textContent = `Class: ${cls}`;
     classPill.className = 'pill ' + (cls === 'Phishing' ? 'badge-high' : 'badge-low');
   }
@@ -536,9 +543,9 @@ function renderBatchResults(out) {
 
   // Stats
   const total = State.batchResults.length;
-  const nHigh = State.batchResults.filter(i => i.verdict === 'High risk').length;
-  const nReview = State.batchResults.filter(i => i.verdict === 'Review needed').length;
-  const nLow = State.batchResults.filter(i => i.verdict === 'Low risk').length;
+  const nHigh = State.batchResults.filter(i => i.verdict === 'Phishing' || i.verdict === 'High risk').length;
+  const nReview = State.batchResults.filter(i => i.verdict === 'Suspicious' || i.verdict === 'Review needed').length;
+  const nLow = State.batchResults.filter(i => i.verdict === 'Legitimate' || i.verdict === 'Low risk').length;
 
   $('stat-batch-total').textContent = total;
   $('stat-batch-high').textContent = nHigh;
@@ -584,8 +591,7 @@ function applyBatchFilters() {
 
   State.batchFiltered.forEach(item => {
     const tr = document.createElement('tr');
-    const badgeClass = item.verdict === 'High risk' ? 'badge-high' :
-                       (item.verdict === 'Review needed' ? 'badge-review' : 'badge-low');
+    const badgeClass = getBadgeClass(item.verdict);
     const topSig = item.signals?.length ? item.signals[0].signal : 'None';
 
     tr.innerHTML = `
@@ -831,10 +837,7 @@ async function updatePlaygroundSimulation() {
     const badge = $('play-composite-verdict');
     if (badge) {
       badge.textContent = sim.verdict;
-      badge.className = 'badge ' + (
-        sim.verdict === 'High risk' ? 'badge-high' :
-        sim.verdict === 'Review needed' ? 'badge-review' : 'badge-low'
-      );
+      badge.className = 'badge ' + getBadgeClass(sim.verdict);
     }
 
     const mathBox = $('play-math-breakdown');
@@ -957,6 +960,7 @@ async function loadMetrics() {
       const models = report.models || {};
       const modelDisplayNames = {
         logistic_baseline: 'Logistic Regression (Baseline)',
+        random_forest: 'Random Forest (Ensemble)',
         graph_ml: 'Graph ML (LabelSpreading RBF)',
         graph_plus_fuzzy: 'Graph ML + Sugeno Fuzzy Logic'
       };
@@ -982,6 +986,7 @@ async function loadMetrics() {
       const models = report.models || {};
       const modelDisplayNames = {
         logistic_baseline: 'Logistic Regression',
+        random_forest: 'Random Forest',
         graph_ml: 'Graph ML (LabelSpreading)',
         graph_plus_fuzzy: 'Graph ML + Sugeno Fuzzy'
       };
@@ -1333,8 +1338,7 @@ async function loadHistory() {
 
     items.forEach(row => {
       const tr = document.createElement('tr');
-      const badgeClass = row.verdict === 'High risk' ? 'badge-high' :
-                         (row.verdict === 'Review needed' ? 'badge-review' : 'badge-low');
+      const badgeClass = getBadgeClass(row.verdict);
       tr.innerHTML = `
         <td><strong>${escapeHtml(row.host)}</strong></td>
         <td><span class="font-mono">${row.risk.toFixed(1)}</span>/100</td>
@@ -1370,10 +1374,8 @@ window.openScanDrawer = async function(scanId) {
     const riskVal = typeof item.risk === 'number' ? item.risk : (parseFloat(item.risk) || 0);
     const graphVal = typeof item.graph_score === 'number' ? item.graph_score : (parseFloat(item.graph_score) || 0);
     const lexicalVal = typeof item.lexical_score === 'number' ? item.lexical_score : (parseFloat(item.lexical_score) || 0);
-    const verdict = item.verdict || (riskVal >= 65 ? 'High risk' : (riskVal >= 35 ? 'Review needed' : 'Low risk'));
-
-    const badgeClass = verdict === 'High risk' ? 'badge-high' :
-                       (verdict === 'Review needed' ? 'badge-review' : 'badge-low');
+    const verdict = item.verdict || (riskVal >= 65 ? 'Phishing' : (riskVal >= 35 ? 'Suspicious' : 'Legitimate'));
+    const badgeClass = getBadgeClass(verdict);
 
     const signals = Array.isArray(item.signals) ? item.signals : [];
 
@@ -1449,8 +1451,7 @@ async function loadDemoContent() {
       data.samples.forEach(s => {
         const card = document.createElement('div');
         card.className = 'exemplar-card';
-        const badgeClass = s.category === 'High risk' ? 'badge-high' :
-                           (s.category === 'Review needed' ? 'badge-review' : 'badge-low');
+        const badgeClass = getBadgeClass(s.category);
         card.innerHTML = `
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <span class="badge ${badgeClass}">${s.category}</span>
@@ -1634,10 +1635,7 @@ function initContentAnalyzer() {
       const badge = $('content-verdict-badge');
       if (badge) {
         badge.textContent = data.content_verdict;
-        badge.className = 'badge ' + (
-          data.content_verdict === 'High risk' ? 'badge-high' :
-          data.content_verdict === 'Review needed' ? 'badge-review' : 'badge-low'
-        );
+        badge.className = 'badge ' + getBadgeClass(data.content_verdict);
       }
       const list = $('content-signals-list');
       if (list) {
@@ -1927,8 +1925,7 @@ async function loadSocQueue() {
 
     queue.forEach(item => {
       const tr = document.createElement('tr');
-      const badgeClass = item.verdict === 'High risk' ? 'badge-high' :
-                         (item.verdict === 'Review needed' ? 'badge-review' : 'badge-low');
+      const badgeClass = getBadgeClass(item.verdict);
       const currentStatus = item.triage_status || 'Unreviewed';
 
       tr.innerHTML = `
@@ -1972,10 +1969,7 @@ async function viewSocPack(scanId) {
     $('soc-pack-card').hidden = false;
     $('soc-pack-host').textContent = pack.host;
     $('soc-pack-priority').textContent = pack.priority;
-    $('soc-pack-priority').className = 'badge ' + (
-      pack.verdict === 'High risk' ? 'badge-high' :
-      (pack.verdict === 'Review needed' ? 'badge-review' : 'badge-low')
-    );
+    $('soc-pack-priority').className = 'badge ' + getBadgeClass(pack.verdict);
 
     // MITRE grid
     const mitreGrid = $('soc-mitre-grid');

@@ -1453,7 +1453,8 @@ canvas, svg {
     gap: 6px;
   }
 
-  #training-badge {
+  #training-badge,
+  #user-session-badge {
     display: none;
   }
 

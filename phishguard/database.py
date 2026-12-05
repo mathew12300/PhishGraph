@@ -4,8 +4,9 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from werkzeug.security import generate_password_hash, check_password_hash
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 def get_db(db_path):
     conn = sqlite3.connect(db_path)
@@ -61,6 +62,30 @@ def init_db(db_path):
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_scans_host ON scans(host)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_scans_created ON scans(created)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_scans_verdict ON scans(verdict)")
+
+        # User authentication table
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                email TEXT DEFAULT '',
+                password_hash TEXT NOT NULL,
+                role TEXT DEFAULT 'analyst',
+                created TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)")
+
+        # Seed default analyst account only if no users exist yet
+        cursor.execute("SELECT COUNT(*) FROM users")
+        if cursor.fetchone()[0] == 0:
+            demo_hash = generate_password_hash('phishgraph123')
+            created_utc = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+            cursor.execute('''
+                INSERT INTO users (username, email, password_hash, role, created)
+                VALUES (?, ?, ?, ?, ?)
+            ''', ('admin', 'admin@phishgraph.local', demo_hash, 'admin', created_utc))
+
         cursor.execute("INSERT OR REPLACE INTO schema_info (key, val) VALUES ('version', ?)", (str(SCHEMA_VERSION),))
 
 def insert_scan(db_path, host, risk, verdict, graph_score=0, lexical_score=0,
@@ -219,3 +244,62 @@ def get_triage_queue(db_path, status=None, limit=50):
                 d['signals'] = []
             rows.append(d)
         return rows
+
+
+def create_user(db_path, username, password, email='', role='analyst'):
+    """Register a new user with a securely hashed password."""
+    clean_user = (username or '').strip().lower()
+    if len(clean_user) < 3 or len(clean_user) > 40 or not clean_user.replace('_', '').replace('-', '').isalnum():
+        raise ValueError('Username must be 3–40 alphanumeric, underscore, or hyphen characters.')
+    if not password or len(password) < 6:
+        raise ValueError('Password must be at least 6 characters long.')
+
+    pw_hash = generate_password_hash(password)
+    created_utc = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        cursor = conn.cursor()
+        cursor.execute('SELECT id FROM users WHERE username = ?', (clean_user,))
+        if cursor.fetchone():
+            raise ValueError(f"Username '{clean_user}' is already taken.")
+        cursor.execute('''
+            INSERT INTO users (username, email, password_hash, role, created)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (clean_user, (email or '').strip()[:120], pw_hash, role, created_utc))
+        return {
+            'id': cursor.lastrowid,
+            'username': clean_user,
+            'email': (email or '').strip()[:120],
+            'role': role,
+            'created': created_utc,
+        }
+
+
+def authenticate_user(db_path, username, password):
+    """Verify username and password hash; return user dict or None."""
+    clean_user = (username or '').strip().lower()
+    if not clean_user or not password:
+        return None
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute('SELECT id, username, email, password_hash, role, created FROM users WHERE username = ?', (clean_user,))
+        row = cursor.fetchone()
+        if not row or not check_password_hash(row['password_hash'], password):
+            return None
+        return {
+            'id': row['id'],
+            'username': row['username'],
+            'email': row['email'],
+            'role': row['role'],
+            'created': row['created'],
+        }
+
+
+def get_user_by_id(db_path, user_id):
+    """Fetch public user profile by ID."""
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute('SELECT id, username, email, role, created FROM users WHERE id = ?', (user_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None

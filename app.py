@@ -3,9 +3,10 @@ import hmac
 import io
 import json
 import os
+import secrets
 import time
 from pathlib import Path
-from flask import Flask, abort, jsonify, render_template, request, Response, send_file
+from flask import Flask, abort, jsonify, redirect, render_template, request, Response, send_file, session, url_for
 from werkzeug.exceptions import HTTPException
 
 from phishguard.adversarial import evaluate_adversarial_robustness
@@ -17,7 +18,8 @@ from phishguard.stix import generate_stix21_bundle, generate_openioc_xml
 from phishguard.soc import get_incident_triage_pack, generate_firewall_rules
 from phishguard.database import (
     init_db, insert_scan, query_history, get_scan_by_id,
-    clear_all_history, delete_scan_record, update_scan_triage, get_triage_queue
+    clear_all_history, delete_scan_record, update_scan_triage, get_triage_queue,
+    create_user, authenticate_user, get_user_by_id
 )
 from phishguard.content import analyze_html_content, fetch_html_safely
 from phishguard.datasets import validate_and_register_dataset, list_datasets
@@ -43,9 +45,31 @@ class AppState:
             except Exception:
                 self.detector = None
 
-def create_app(model=None, database=None):
+def _resolve_secret_key(root: Path) -> str:
+    env_key = os.environ.get('PHISHGRAPH_SECRET_KEY')
+    if env_key:
+        return env_key
+    secret_file = root / 'instance/.secret_key'
+    try:
+        if secret_file.exists():
+            val = secret_file.read_text(encoding='utf-8').strip()
+            if len(val) >= 32:
+                return val
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
+        new_key = secrets.token_hex(32)
+        secret_file.write_text(new_key, encoding='utf-8')
+        return new_key
+    except Exception:
+        return secrets.token_hex(32)
+
+
+def create_app(model=None, database=None, require_auth=True):
     app = Flask(__name__)
-    app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB max for dataset uploads
+    app.config['MAX_CONTENT_LENGTH'] = 64 * 1024 * 1024  # 64 MB max for dataset uploads
+    app.config['SECRET_KEY'] = _resolve_secret_key(ROOT)
+    app.config['SESSION_COOKIE_HTTPONLY'] = True
+    app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+    app.config['REQUIRE_AUTH'] = bool(require_auth)
     
     if database:
         db_path = Path(database)
@@ -78,12 +102,109 @@ def create_app(model=None, database=None):
     def http_error(error):
         return jsonify(error=error.description), error.code
 
+    @app.before_request
+    def enforce_authentication():
+        if not app.config.get('REQUIRE_AUTH', True):
+            return None
+        public_paths = {'/login', '/register', '/logout', '/api/health'}
+        if request.path in public_paths or request.path.startswith('/static/'):
+            return None
+        user_id = session.get('user_id')
+        if not user_id or not get_user_by_id(db_path, user_id):
+            session.clear()
+            if request.path.startswith('/api/'):
+                return jsonify(error='Authentication required. Please sign in.'), 401
+            return redirect(url_for('login_page'))
+        return None
+
+    # -------------------------------------------------------------
+    # AUTHENTICATION ROUTES
+    # -------------------------------------------------------------
+    @app.route('/login', methods=['GET', 'POST'])
+    def login_page():
+        if request.method == 'GET':
+            if session.get('user_id') and get_user_by_id(db_path, session['user_id']):
+                return redirect(url_for('home'))
+            return render_template('login.html', mode='login', error=None)
+
+        is_json = request.is_json
+        data = request.get_json(silent=True) if is_json else request.form
+        username = (data or {}).get('username', '')
+        password = (data or {}).get('password', '')
+
+        user = authenticate_user(db_path, username, password)
+        if not user:
+            msg = 'Invalid username or password.'
+            if is_json:
+                return jsonify(error=msg), 401
+            return render_template('login.html', mode='login', error=msg, username=username), 401
+
+        session.clear()
+        session['user_id'] = user['id']
+        session['username'] = user['username']
+        session['role'] = user['role']
+        if is_json:
+            return jsonify(authenticated=True, user=user)
+        return redirect(url_for('home'))
+
+    @app.route('/register', methods=['GET', 'POST'])
+    def register_page():
+        if request.method == 'GET':
+            if session.get('user_id') and get_user_by_id(db_path, session['user_id']):
+                return redirect(url_for('home'))
+            return render_template('login.html', mode='register', error=None)
+
+        is_json = request.is_json
+        data = request.get_json(silent=True) if is_json else request.form
+        username = (data or {}).get('username', '')
+        email = (data or {}).get('email', '')
+        password = (data or {}).get('password', '')
+        confirm = (data or {}).get('confirm_password', password)
+
+        if password != confirm:
+            msg = 'Passwords do not match.'
+            if is_json:
+                return jsonify(error=msg), 400
+            return render_template('login.html', mode='register', error=msg, username=username, email=email), 400
+
+        try:
+            user = create_user(db_path, username=username, password=password, email=email, role='analyst')
+        except ValueError as err:
+            if is_json:
+                return jsonify(error=str(err)), 400
+            return render_template('login.html', mode='register', error=str(err), username=username, email=email), 400
+
+        session.clear()
+        session['user_id'] = user['id']
+        session['username'] = user['username']
+        session['role'] = user['role']
+        if is_json:
+            return jsonify(authenticated=True, user=user), 201
+        return redirect(url_for('home'))
+
+    @app.route('/logout', methods=['GET', 'POST'])
+    def logout_page():
+        session.clear()
+        if request.is_json:
+            return jsonify(logged_out=True)
+        return redirect(url_for('login_page'))
+
+    @app.get('/api/auth/me')
+    def auth_me():
+        uid = session.get('user_id')
+        user = get_user_by_id(db_path, uid) if uid else None
+        if not user and app.config.get('REQUIRE_AUTH', True):
+            return jsonify(error='Not authenticated.'), 401
+        return jsonify(authenticated=bool(user), user=user)
+
     # -------------------------------------------------------------
     # WEB UI PAGES
     # -------------------------------------------------------------
     @app.get('/')
     def home():
-        return render_template('index.html')
+        uid = session.get('user_id')
+        user = get_user_by_id(db_path, uid) if uid else {'username': 'analyst', 'role': 'analyst'}
+        return render_template('index.html', current_user=user)
 
     @app.get('/report/single/<int:scan_id>')
     def report_view(scan_id):
@@ -482,32 +603,32 @@ def create_app(model=None, database=None):
         return jsonify({
             'samples': [
                 {
-                    'category': 'Low risk',
+                    'category': 'Legitimate',
                     'title': 'Legitimate E-commerce Catalog',
                     'url': 'https://cedar12.test/catalog/item/12',
                     'description': 'Standard hierarchical path structure without authentication keywords, no userinfo credentials, and single-level subdomain. Graph clustering places it near benign training nodes.',
-                    'expected_band': 'Low risk (< 35/100)'
+                    'expected_band': 'Legitimate (< 35/100)'
                 },
                 {
-                    'category': 'Review needed',
+                    'category': 'Suspicious',
                     'title': 'Ambiguous Query on Unencrypted HTTP',
                     'url': 'http://archive1.test/articles/1?page=2',
                     'description': 'Lacks malicious tokens but uses unencrypted plain HTTP transport and multiple query segments. The graph ML component reports moderate distance, triggering a manual review recommendation.',
-                    'expected_band': 'Review needed (35 - 64/100)'
+                    'expected_band': 'Suspicious (35 - 64/100)'
                 },
                 {
-                    'category': 'High risk',
+                    'category': 'Phishing',
                     'title': 'Subdomain Brand Impersonation Kit',
                     'url': 'http://secure-verify-9.wallet.account.test/login/password?update=9',
                     'description': 'Features four suspicious keywords (secure, verify, wallet, account, login, password), high dot count, multiple hyphens, and high proximity to phishing seed cluster.',
-                    'expected_band': 'High risk (>= 65/100)'
+                    'expected_band': 'Phishing (>= 65/100)'
                 },
                 {
-                    'category': 'High risk',
+                    'category': 'Phishing',
                     'title': 'Credential / Userinfo Delimiter Attack',
                     'url': 'https://trusted.test@verify-wallet-0.test/secure/login',
                     'description': 'Exploits the RFC userinfo @ delimiter syntax. Unwary users perceive "trusted.test" as the destination, while traffic is routed to "verify-wallet-0.test". Flagged with heavy heuristic weight.',
-                    'expected_band': 'High risk (>= 65/100)'
+                    'expected_band': 'Phishing (>= 65/100)'
                 }
             ],
             'glossary': [
@@ -699,7 +820,7 @@ def create_app(model=None, database=None):
             "event_type": "phishing.detected",
             "host": "secure-verify.wallet.account.test",
             "risk_score": 88.5,
-            "verdict": "High risk",
+            "verdict": "Phishing",
             "timestamp": int(time.time()),
             "engine": "PhishGraph Graph ML + Sugeno Fuzzy"
         }

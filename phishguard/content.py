@@ -287,7 +287,7 @@ def analyze_html_content(html_text: str, url: str = '') -> Dict[str, Any]:
         })
 
     content_risk = min(1.0, sum(s['weight'] for s in signals))
-    verdict_label = 'High risk' if content_risk >= 0.65 else ('Review needed' if content_risk >= 0.35 else 'Low risk')
+    verdict_label = 'Phishing' if content_risk >= 0.65 else ('Suspicious' if content_risk >= 0.35 else 'Legitimate')
 
     return {
         'host': host or 'pasted-html',

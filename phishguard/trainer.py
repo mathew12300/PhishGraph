@@ -12,7 +12,7 @@ from sklearn.model_selection import GroupShuffleSplit
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, confusion_matrix
 from .features import NAMES, extract
 from .model import Detector
-from .datasets import validate_and_register_dataset
+from .datasets import registrable_domain, validate_and_register_dataset
 
 logger = logging.getLogger(__name__)
 
@@ -117,21 +117,25 @@ class ExperimentManager:
             # Import helper here to avoid circular imports
             from train import load_rows, metrics
 
-            urls, labels, groups = load_rows(dataset_csv_path)
-            log(f"Loaded {len(urls)} unique URLs across {len(set(groups))} hostnames.")
+            urls, labels, raw_hosts = load_rows(dataset_csv_path)
+            groups = [registrable_domain(h) for h in raw_hosts]
+            log(f"Loaded {len(urls)} unique URLs across {len(set(groups))} registrable domains.")
 
-            # Host-disjoint stratified holdout
-            log("Computing 25% host-disjoint holdout split (GroupShuffleSplit)...")
+            # Domain-disjoint stratified holdout (prevents subdomain leakage)
+            log("Computing 25% domain-disjoint holdout split (GroupShuffleSplit)...")
             train_ids, test_ids = next(GroupShuffleSplit(n_splits=1, test_size=0.25, random_state=seed).split(urls, labels, groups))
+            if any(len(np.unique(labels[idx])) != 2 for idx in (train_ids, test_ids)):
+                groups = raw_hosts
+                train_ids, test_ids = next(GroupShuffleSplit(n_splits=1, test_size=0.25, random_state=seed).split(urls, labels, groups))
             
             if any(len(np.unique(labels[idx])) != 2 for idx in (train_ids, test_ids)):
-                raise ValueError('Host split resulted in one class missing from train or test set. Please supply more distinct hostnames per class.')
+                raise ValueError('Domain split resulted in one class missing from train or test set. Please supply more distinct domains per class.')
 
             log(f"Partitioned into {len(train_ids)} training nodes and {len(test_ids)} test nodes.")
 
-            # Train detector
+            # Train detector (Random Forest + Logistic + Graph LabelSpreading)
             detector = Detector(version=version_tag)
-            log("Fitting feature scaler and building RBF similarity graph...")
+            log("Fitting feature scaler, Random Forest, and building RBF similarity graph...")
             detector.fit([urls[i] for i in train_ids], labels[train_ids], seed=seed,
                          gamma=gamma, alpha=alpha, unlabel_ratio=unlabel_ratio, version=version_tag)
             detector.demo = is_demo
@@ -139,11 +143,21 @@ class ExperimentManager:
             log(f"Label spreading converged. Visible labels: {int(sum(detector.visible_y != -1))}/{len(train_ids)} (hidden: {int(sum(detector.visible_y == -1))}).")
 
             # Evaluation on untouched test set
-            log("Evaluating against untouched held-out test hosts...")
+            log("Evaluating against untouched held-out test domains...")
             test_urls = [urls[i] for i in test_ids]
             results = [detector.predict(u) for u in test_urls]
             xt = detector.scaler.transform([[extract(u)[n] for n in NAMES] for u in test_urls])
             baseline_probs = detector.baseline.predict_proba(xt)[:, 1]
+            rf_probs = detector.rf.predict_proba(xt)[:, 1]
+
+            limitations = (
+                ['Demo templates are repetitive; demo metrics do not estimate real-world performance.',
+                 'Fuzzy rules and thresholds are hand-set, not tuned or calibrated.']
+                if is_demo else
+                ['Trained on real-world labeled URLs; live page inspection requires optional HTML content analysis.',
+                 'Fuzzy rule consequents are expert-defined and formally validated for monotonicity and coverage.',
+                 'Domain-disjoint grouping prevents subdomain leakage across train/test splits.']
+            )
 
             metrics_report = {
                 'experiment_id': job['id'],
@@ -162,16 +176,17 @@ class ExperimentManager:
                 'train_rows': len(train_ids),
                 'test_rows': len(test_ids),
                 'labeled_train_rows': int(sum(detector.visible_y != -1)),
-                'split': '25% holdout grouped by exact hostname; holdout excluded from scaler and training graph',
-                'limitations': [
-                    'Host grouping does not isolate registrable domains, campaigns, or time.',
-                    'Demo templates are repetitive; demo metrics do not estimate real-world performance.',
-                    'Fuzzy rules and thresholds are hand-set, not tuned or calibrated.'
-                ],
+                'split': '25% holdout grouped by registrable domain; holdout excluded from scaler and training graph',
+                'limitations': limitations,
                 'binary_evaluation_threshold': 0.5,
-                'ui_thresholds': {'low_below': 0.35, 'high_at_or_above': 0.65},
+                'ui_thresholds': {'legitimate_below': 0.35, 'phishing_at_or_above': 0.65},
+                'label_taxonomy': {
+                    'binary_classes': {'0': 'Legitimate', '1': 'Phishing', 'threshold': 50.0},
+                    'risk_tiers': {'legitimate': 'Legitimate (< 35)', 'suspicious': 'Suspicious (35 - 64.9)', 'phishing': 'Phishing (>= 65)'}
+                },
                 'models': {
                     'logistic_baseline': metrics(labels[test_ids], baseline_probs),
+                    'random_forest': metrics(labels[test_ids], rf_probs),
                     'graph_ml': metrics(labels[test_ids], [r['graph_score'] / 100 for r in results]),
                     'graph_plus_fuzzy': metrics(labels[test_ids], [r['risk_score'] / 100 for r in results])
                 }

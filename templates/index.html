@@ -92,6 +92,10 @@
           <span class="dot"></span>
           <span id="training-badge-text">Trainer Idle</span>
         </div>
+        <span class="pill pill-idle" id="user-session-badge" title="Signed-in Analyst">
+          👤 {{ current_user.username if current_user else 'analyst' }}
+        </span>
+        <a href="/logout" class="btn btn-ghost btn-sm" id="logout-btn" title="Sign Out">Sign Out</a>
         <button id="theme-toggle" class="icon-btn" title="Toggle Light/Dark Theme" aria-label="Toggle Theme">
           <span id="theme-icon">☀️</span>
         </button>
@@ -328,15 +332,15 @@
               </div>
               <div class="stat-card stat-high">
                 <div class="stat-num" id="stat-batch-high">0</div>
-                <div class="stat-label">High Risk</div>
+                <div class="stat-label">Phishing</div>
               </div>
               <div class="stat-card stat-review">
                 <div class="stat-num" id="stat-batch-review">0</div>
-                <div class="stat-label">Review Needed</div>
+                <div class="stat-label">Suspicious</div>
               </div>
               <div class="stat-card stat-low">
                 <div class="stat-num" id="stat-batch-low">0</div>
-                <div class="stat-label">Low Risk</div>
+                <div class="stat-label">Legitimate</div>
               </div>
             </div>
 
@@ -345,9 +349,9 @@
               <input type="text" id="batch-search" placeholder="Filter by host name…" class="input-sm search-input">
               <select id="batch-risk-filter" class="select-sm">
                 <option value="all">All Verdicts</option>
-                <option value="High risk">High risk only</option>
-                <option value="Review needed">Review needed only</option>
-                <option value="Low risk">Low risk only</option>
+                <option value="Phishing">Phishing only</option>
+                <option value="Suspicious">Suspicious only</option>
+                <option value="Legitimate">Legitimate only</option>
               </select>
             </div>
 
@@ -653,7 +657,7 @@
         <div class="section-hero">
           <div class="hero-eyebrow">HONEST BENCHMARKS & HOST-DISJOINT HOLDOUT</div>
           <h2 class="hero-title">Model Evaluation Dashboard</h2>
-          <p class="hero-desc">Compare the performance of the Logistic Regression baseline, Graph ML (LabelSpreading), and the combined Graph + Fuzzy Logic pipeline on untouched test hosts.</p>
+          <p class="hero-desc">Compare the performance of Logistic Regression, Random Forest, Graph ML (LabelSpreading), and Graph + Sugeno Fuzzy Logic on untouched domain-disjoint test sets.</p>
         </div>
 
         <!-- Evaluation Overview Card -->
@@ -865,9 +869,9 @@
               <input type="text" id="history-search-input" placeholder="Search by hostname…" class="input-sm search-input">
               <select id="history-verdict-select" class="select-sm">
                 <option value="all">All Verdicts</option>
-                <option value="High risk">High risk</option>
-                <option value="Review needed">Review needed</option>
-                <option value="Low risk">Low risk</option>
+                <option value="Phishing">Phishing</option>
+                <option value="Suspicious">Suspicious</option>
+                <option value="Legitimate">Legitimate</option>
               </select>
               <select id="history-type-select" class="select-sm">
                 <option value="all">All Types</option>

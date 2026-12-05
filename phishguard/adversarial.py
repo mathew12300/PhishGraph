@@ -131,14 +131,14 @@ def evaluate_adversarial_robustness(detector, original_url: str) -> Dict[str, An
         shifts.append(abs(delta))
 
         # Check evasion status
-        # If baseline was phishing (High risk) and mutated drops to Low, evasion succeeded
-        # If baseline was Benign and mutated increases, detector successfully caught added warning signals
-        if baseline['verdict'] == 'High risk':
-            if pred['verdict'] == 'Low risk':
+        # If baseline was Phishing and mutated drops to Legitimate, evasion succeeded
+        # If baseline was Legitimate and mutated increases, detector successfully caught added warning signals
+        if baseline['verdict'] in ('Phishing', 'High risk'):
+            if pred['verdict'] in ('Legitimate', 'Low risk'):
                 resilience_status = 'Evasion Succeeded (Model Fooled)'
                 caught = False
-            elif pred['verdict'] == 'Review needed':
-                resilience_status = 'Partial Evasion (Degraded to Review)'
+            elif pred['verdict'] in ('Suspicious', 'Review needed'):
+                resilience_status = 'Partial Evasion (Degraded to Suspicious)'
                 caught = True
             else:
                 resilience_status = 'Defense Upheld (Threat Blocked)'

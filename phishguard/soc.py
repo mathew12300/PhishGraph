@@ -92,13 +92,18 @@ def get_incident_triage_pack(scan_record: Dict[str, Any]) -> Dict[str, Any]:
     including severity level, MITRE mappings, firewall rules, and containment checklist.
     """
     host = scan_record.get('host', 'unknown.test')
-    verdict = scan_record.get('verdict', 'Low risk')
+    verdict = scan_record.get('verdict', 'Legitimate')
     risk_score = scan_record.get('risk_score', 0)
 
-    mitre_list = MITRE_TACTICS_MAP.get(verdict, MITRE_TACTICS_MAP['Low risk'])
+    mitre_key = (
+        'High risk' if verdict in ('Phishing', 'High risk')
+        else 'Review needed' if verdict in ('Suspicious', 'Review needed')
+        else 'Low risk'
+    )
+    mitre_list = MITRE_TACTICS_MAP.get(mitre_key, MITRE_TACTICS_MAP['Low risk'])
     firewall_rules = generate_firewall_rules(host)
 
-    if verdict == 'High risk':
+    if verdict in ('Phishing', 'High risk'):
         priority = "P1 - Critical Containment"
         actions = [
             "Immediately apply DNS sinkhole rule across internal resolvers.",
@@ -106,7 +111,7 @@ def get_incident_triage_pack(scan_record: Dict[str, Any]) -> Dict[str, Any]:
             "Reset credentials for any user who submitted authentication tokens.",
             "Submit IOC to Threat Intelligence platform (STIX/TAXII)."
         ]
-    elif verdict == 'Review needed':
+    elif verdict in ('Suspicious', 'Review needed'):
         priority = "P2 - Elevated Investigation"
         actions = [
             "Route traffic through Remote Browser Isolation (RBI).",

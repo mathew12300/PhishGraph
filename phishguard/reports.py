@@ -161,11 +161,11 @@ def generate_single_pdf_report(res):
     verdict_str = res.get('verdict', 'Unknown')
     risk_score = res.get('risk_score', 0)
     
-    if verdict_str == 'High risk':
+    if verdict_str in ('Phishing', 'High risk'):
         card_bg = (0.99, 0.93, 0.93)
         card_border = (0.9, 0.3, 0.3)
         badge_rgb = (0.8, 0.1, 0.1)
-    elif verdict_str == 'Review needed':
+    elif verdict_str in ('Suspicious', 'Review needed'):
         card_bg = (0.99, 0.96, 0.9)
         card_border = (0.9, 0.6, 0.2)
         badge_rgb = (0.7, 0.4, 0.0)
@@ -266,24 +266,24 @@ def generate_batch_pdf_report(summary, items):
 
     # Summary Cards Row
     total = len(items)
-    n_high = sum(1 for it in items if it.get('verdict') == 'High risk')
-    n_review = sum(1 for it in items if it.get('verdict') == 'Review needed')
-    n_low = sum(1 for it in items if it.get('verdict') == 'Low risk')
+    n_high = sum(1 for it in items if it.get('verdict') in ('Phishing', 'High risk'))
+    n_review = sum(1 for it in items if it.get('verdict') in ('Suspicious', 'Review needed'))
+    n_low = sum(1 for it in items if it.get('verdict') in ('Legitimate', 'Low risk'))
 
     pdf.rect(40, 700, 120, 65, fill_rgb=(0.95, 0.97, 1.0), stroke_rgb=(0.8, 0.88, 0.98))
     pdf.text("Total Analyzed", 50, 745, font="F2", size=8.5, rgb=(0.2, 0.3, 0.5))
     pdf.text(str(total), 50, 720, font="F2", size=18, rgb=(0.1, 0.25, 0.6))
 
     pdf.rect(170, 700, 120, 65, fill_rgb=(0.99, 0.93, 0.93), stroke_rgb=(0.95, 0.75, 0.75))
-    pdf.text("High Risk", 180, 745, font="F2", size=8.5, rgb=(0.6, 0.1, 0.1))
+    pdf.text("Phishing", 180, 745, font="F2", size=8.5, rgb=(0.6, 0.1, 0.1))
     pdf.text(str(n_high), 180, 720, font="F2", size=18, rgb=(0.8, 0.1, 0.1))
 
     pdf.rect(300, 700, 120, 65, fill_rgb=(0.99, 0.96, 0.9), stroke_rgb=(0.95, 0.85, 0.7))
-    pdf.text("Review Needed", 310, 745, font="F2", size=8.5, rgb=(0.6, 0.4, 0.0))
+    pdf.text("Suspicious", 310, 745, font="F2", size=8.5, rgb=(0.6, 0.4, 0.0))
     pdf.text(str(n_review), 310, 720, font="F2", size=18, rgb=(0.7, 0.45, 0.0))
 
     pdf.rect(430, 700, 125, 65, fill_rgb=(0.93, 0.98, 0.94), stroke_rgb=(0.75, 0.92, 0.8))
-    pdf.text("Low Risk", 440, 745, font="F2", size=8.5, rgb=(0.1, 0.5, 0.2))
+    pdf.text("Legitimate", 440, 745, font="F2", size=8.5, rgb=(0.1, 0.5, 0.2))
     pdf.text(str(n_low), 440, 720, font="F2", size=18, rgb=(0.1, 0.55, 0.25))
 
     # Batch Items Table
@@ -300,8 +300,8 @@ def generate_batch_pdf_report(summary, items):
 
     y_row = 625
     for item in items[:26]:
-        v = item.get('verdict', 'Low risk')
-        v_col = (0.8, 0.1, 0.1) if v == 'High risk' else ((0.7, 0.4, 0.0) if v == 'Review needed' else (0.1, 0.5, 0.2))
+        v = item.get('verdict', 'Legitimate')
+        v_col = (0.8, 0.1, 0.1) if v in ('Phishing', 'High risk') else ((0.7, 0.4, 0.0) if v in ('Suspicious', 'Review needed') else (0.1, 0.5, 0.2))
         pdf.text(item.get('host', 'unknown')[:32], 50, y_row, font="F1", size=7.5, rgb=(0.15, 0.2, 0.25))
         pdf.text(f"{item.get('risk_score', 0):.1f}", 250, y_row, font="F3", size=7.5, rgb=(0.1, 0.1, 0.1))
         pdf.text(v, 340, y_row, font="F2", size=7.5, rgb=v_col)

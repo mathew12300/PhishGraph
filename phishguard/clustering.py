@@ -65,7 +65,7 @@ def cluster_campaign_urls(batch_items: List[Dict[str, Any]], similarity_threshol
 
         cluster_items = [valid_items[idx] for idx in component]
         avg_risk = sum(item.get('risk_score', 0) for item in cluster_items) / len(cluster_items)
-        phish_count = sum(1 for item in cluster_items if item.get('verdict') == 'High risk')
+        phish_count = sum(1 for item in cluster_items if item.get('verdict') in ('Phishing', 'High risk'))
 
         # Determine dominant characteristics
         cluster_hosts = [item.get('host', '') for item in cluster_items]

@@ -37,7 +37,7 @@ class AdvancedResearchFeatureTests(unittest.TestCase):
         cls.db_path = Path(cls.temp_dir.name) / 'test_adv.sqlite3'
         model_path = cls.root / 'artifacts/detector.joblib'
         cls.detector = Detector.load(model_path) if model_path.exists() else None
-        cls.app = create_app(model=cls.detector, database=cls.db_path)
+        cls.app = create_app(model=cls.detector, database=cls.db_path, require_auth=False)
         cls.client = cls.app.test_client()
 
     @classmethod
@@ -262,7 +262,7 @@ class AdvancedResearchFeatureTests(unittest.TestCase):
         })
         self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
-        self.assertEqual(data['content_verdict'], 'High risk')
+        self.assertEqual(data['content_verdict'], 'Phishing')
         self.assertGreaterEqual(data['content_risk_score'], 65.0)
         self.assertEqual(data['features']['password_inputs'], 1)
         self.assertEqual(data['features']['external_form_action'], 1)
@@ -297,14 +297,84 @@ class AdvancedResearchFeatureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             set_active_consequents(bad_matrix, "bad")
 
-        # Consistent labels and narrative explanation in /api/predict
+        # Consistent labels, Random Forest score, and narrative explanation in /api/predict
         pred = self.client.post('/api/predict', json={"url": "https://instagram.com"})
         self.assertEqual(pred.status_code, 200)
         pdata = pred.get_json()
-        self.assertIn(pdata['predicted_class'], ('Benign', 'Phishing'))
-        self.assertIn(pdata['verdict'], ('Low risk', 'Review needed', 'High risk'))
+        self.assertIn(pdata['predicted_class'], ('Legitimate', 'Phishing'))
+        self.assertIn(pdata['verdict'], ('Legitimate', 'Suspicious', 'Phishing'))
+        self.assertIn('rf_score', pdata)
         self.assertIn('explanation_summary', pdata)
         self.assertIn('Sugeno inference', pdata['explanation_summary'])
+
+    # -------------------------------------------------------------
+    # 12. PHIUSIIL PREPROCESSING & LABEL INVERSION
+    # -------------------------------------------------------------
+    def test_phiusiil_preprocessing_and_label_inversion(self):
+        from phishguard.datasets import validate_and_register_dataset
+        # PhiUSIIL format: URLSimilarityIndex present, label=1 means Legitimate, label=0 means Phishing
+        rows = ['URL,Domain,URLSimilarityIndex,label']
+        for i in range(25):
+            rows.append(f'https://trusted{i}.example.org/home,trusted{i}.example.org,100.0,1')
+        for i in range(25):
+            rows.append(f'http://phish{i}.evil-kit.xyz/login,phish{i}.evil-kit.xyz,12.5,0')
+        phi_csv = '\n'.join(rows).encode('utf-8')
+        ds_dir = Path(self.temp_dir.name) / 'phiusiil_ds'
+        meta = validate_and_register_dataset(phi_csv, 'phiusiil_sample.csv', ds_dir)
+        self.assertEqual(meta['schema_detected'], 'phiusiil')
+        self.assertEqual(meta['class_distribution']['benign_count'], 25)
+        self.assertEqual(meta['class_distribution']['phishing_count'], 25)
+        # Ensure cleaned CSV stripped leakage columns and inverted labels (1->0, 0->1)
+        saved_csv = (ds_dir / f"{meta['id']}.csv").read_text(encoding='utf-8')
+        self.assertTrue(saved_csv.startswith('url,label'))
+        self.assertNotIn('URLSimilarityIndex', saved_csv)
+        self.assertIn('https://trusted0.example.org/home,0', saved_csv)
+        self.assertIn('http://phish0.evil-kit.xyz/login,1', saved_csv)
+
+    # -------------------------------------------------------------
+    # 13. LOGIN AUTHENTICATION, REGISTRATION & SESSION GUARD
+    # -------------------------------------------------------------
+    def test_authentication_flow_and_protection(self):
+        import sqlite3
+        auth_db = Path(self.temp_dir.name) / 'auth_test.sqlite3'
+        auth_app = create_app(model=self.detector, database=auth_db, require_auth=True)
+        client = auth_app.test_client()
+
+        # Unauthenticated web access redirects to /login; API returns 401
+        self.assertEqual(client.get('/').status_code, 302)
+        self.assertEqual(client.post('/api/predict', json={'url': 'https://instagram.com'}).status_code, 401)
+        self.assertEqual(client.get('/api/health').status_code, 200)
+
+        # Invalid login rejected
+        bad = client.post('/login', json={'username': 'admin', 'password': 'wrong-password'})
+        self.assertEqual(bad.status_code, 401)
+
+        # Default analyst login works
+        ok = client.post('/login', json={'username': 'admin', 'password': 'phishgraph123'})
+        self.assertEqual(ok.status_code, 200)
+        self.assertTrue(ok.get_json()['authenticated'])
+        self.assertEqual(client.get('/').status_code, 200)
+        self.assertEqual(client.get('/api/auth/me').get_json()['user']['username'], 'admin')
+
+        # Logout clears session
+        client.get('/logout')
+        self.assertEqual(client.post('/api/predict', json={'url': 'https://instagram.com'}).status_code, 401)
+
+        # Registration creates hashed password and logs in
+        reg = client.post('/register', json={
+            'username': 'reviewer1',
+            'email': 'reviewer@college.edu',
+            'password': 'securepass99',
+            'confirm_password': 'securepass99'
+        })
+        self.assertEqual(reg.status_code, 201)
+        self.assertEqual(client.post('/api/predict', json={'url': 'https://instagram.com'}).status_code, 200)
+
+        # Verify password is never stored in plaintext in SQLite
+        with sqlite3.connect(auth_db) as conn:
+            pw_hash = conn.execute("SELECT password_hash FROM users WHERE username = 'reviewer1'").fetchone()[0]
+            self.assertNotIn('securepass99', pw_hash)
+            self.assertTrue(len(pw_hash) > 30)
 
 
 if __name__ == '__main__':

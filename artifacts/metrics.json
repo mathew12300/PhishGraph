@@ -14,28 +14,46 @@
   ],
   "binary_evaluation_threshold": 0.5,
   "ui_thresholds": {
-    "low_below": 0.35,
-    "high_at_or_above": 0.65
+    "legitimate_below": 0.35,
+    "phishing_at_or_above": 0.65
   },
   "label_taxonomy": {
     "binary_classes": {
-      "0": "Benign",
+      "0": "Legitimate",
       "1": "Phishing",
       "threshold": 50.0
     },
     "risk_tiers": {
-      "low": "Low risk (< 35)",
-      "review": "Review needed (35 - 64.9)",
-      "high": "High risk (>= 65)"
+      "legitimate": "Legitimate (< 35)",
+      "suspicious": "Suspicious (35 - 64.9)",
+      "phishing": "Phishing (>= 65)"
     }
   },
   "cross_validation": {
-    "folds": 2,
-    "graph_ml_mean_accuracy": 0.9868,
-    "graph_plus_fuzzy_mean_accuracy": 0.9944
+    "folds": 3,
+    "random_forest_mean_accuracy": 1.0,
+    "graph_ml_mean_accuracy": 0.9912,
+    "graph_plus_fuzzy_mean_accuracy": 0.9901
   },
   "models": {
     "logistic_baseline": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "accuracy": 1.0,
+      "roc_auc": 1.0,
+      "confusion_matrix": [
+        [
+          488,
+          0
+        ],
+        [
+          0,
+          496
+        ]
+      ]
+    },
+    "random_forest": {
       "precision": 1.0,
       "recall": 1.0,
       "f1": 1.0,

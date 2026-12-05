@@ -8,7 +8,7 @@ An academic research prototype and portfolio project featuring a Flask cybersecu
 
 ## Quick Start on Windows
 
-Tested on Python 3.11 and 3.12. Open this folder in VS Code or PowerShell and run:
+Tested on Python 3.11 and 3.12. Open this folder in PowerShell, VS Code, or PyCharm and run:
 
 ```powershell
 # 1. Create and configure virtual environment
@@ -17,14 +17,27 @@ python -m venv --system-site-packages .venv
 # 2. Install dependencies (if not already installed)
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# 3. Generate synthetic data and train the initial demo model
-.\.venv\Scripts\python.exe train.py --demo
+# 3. Train on the real-world URL dataset (or use --demo for synthetic .test data)
+.\.venv\Scripts\python.exe train.py --csv data/realtime_urls.csv
 
 # 4. Launch the application
 .\.venv\Scripts\python.exe app.py
 ```
 
 Open **http://127.0.0.1:5000** in your browser. Press `Ctrl+C` to stop.
+
+### Running in PyCharm (Community or Professional)
+1. **Open Project**: Select `File -> Open...` and choose the `PhishGraph_Mini_Project` folder.
+2. **Configure Interpreter**:
+   - Go to `File -> Settings -> Project: PhishGraph_Mini_Project -> Python Interpreter`.
+   - Click `Add Interpreter -> Add Local Interpreter -> Existing`, and select `.venv\Scripts\python.exe` (or create a new Virtualenv and install `requirements.txt`).
+3. **Train Model (First Run / Retrain)**:
+   - Right-click `train.py` -> `Modify Run Configuration...` -> set **Parameters** to `--csv data/realtime_urls.csv` -> click **Run**.
+4. **Run Flask Web App**:
+   - Right-click `app.py` -> `Run 'app'`.
+   - Open **http://127.0.0.1:5000** in your browser.
+5. **Run Automated Tests**:
+   - Right-click the `tests` folder -> `Run 'Unittests in tests'` (or run `python -m unittest discover -s tests -v` in PyCharm's Terminal).
 
 Alternatively, execute `./start.ps1` in PowerShell.
 
@@ -37,7 +50,7 @@ Alternatively, execute `./start.ps1` in PowerShell.
 ### 1. Batch URL Analysis & CSV Triage
 - Paste dozens of URLs simultaneously or drag-and-drop a labeled/unlabeled CSV file.
 - Automatic deduplication, syntax validation, and per-row error logging.
-- Real-time risk distribution metrics (High, Review Needed, Low risk breakdown).
+- Real-time risk distribution metrics (**Phishing**, **Suspicious**, **Legitimate** three-level classification breakdown).
 - Search, filter by risk verdict, and sort across batch results.
 - Export results to **sanitized CSV** (protected against formula injection) and **executive PDF reports**.
 - Sensible batch upload limits (capped at 200 items per request).
@@ -66,20 +79,25 @@ Alternatively, execute `./start.ps1` in PowerShell.
 - Quick scenario preset buttons: Zero-Day / Clean URL, Keyword Lure on New Host, Flagrant Phishing, and Benign Domain.
 
 ### 5. Model Comparison Dashboard
-- Direct evaluation benchmarking across three architectures:
-  1. **Logistic Regression Baseline** (trained on visible labels only)
-  2. **Graph ML (LabelSpreading RBF)** (semi-supervised, propagates across labeled and unlabeled nodes)
-  3. **Graph ML + Sugeno Fuzzy Logic** (combined multi-criteria inference)
-- Complete evaluation metrics: Accuracy, Precision, Recall, F1-Score, and ROC-AUC computed on held-out test hosts.
+- Direct evaluation benchmarking across four architectures on **domain-disjoint** 25% holdout splits (grouped by registrable domain to prevent subdomain leakage):
+  1. **Logistic Regression Baseline** (linear supervised baseline)
+  2. **Random Forest** (200-tree balanced ensemble)
+  3. **Graph ML (LabelSpreading RBF)** (semi-supervised, propagates across labeled and unlabeled nodes)
+  4. **Graph ML + Sugeno Fuzzy Logic** (combined multi-criteria inference)
+- Complete evaluation metrics: Accuracy, Precision, Recall, F1-Score, ROC-AUC, and 3-split cross-validation stability.
 - $2 \times 2$ Confusion Matrices displaying True Positives, False Positives, True Negatives, and False Negatives.
-- Transparent provenance display: sample counts, host-disjoint holdout explanation, decision threshold ($0.50$), and prominent synthetic data badges.
+- Three-level UI risk taxonomy: **Legitimate** ($< 35$), **Suspicious** ($35\text{–}64.9$), **Phishing** ($\ge 65$), aligned with binary evaluation threshold $0.50$.
 
-### 6. Dataset Management & Validation
-- Upload custom labeled CSV files (`url,label` format: $0 = \text{benign}, 1 = \text{phishing}$).
-- Server-side validation: URL syntax verification, binary label validation, duplicate normalization, and conflict detection (identical URLs with opposing labels).
-- Detailed validation summary report: class balance ($N_0, N_1$, ratio), unique host counts, and cross-class domain overlap warnings.
+### 6. Dataset Management, PhiUSIIL Support & Validation
+- Upload custom labeled CSV files (`url,label` format) or **UCI PhiUSIIL Phishing URL Dataset** CSVs.
+- Automatic **PhiUSIIL schema detection & label inversion** (PhiUSIIL uses `1=Legitimate, 0=Phishing`; PhishGraph automatically maps to `0=Legitimate, 1=Phishing` and strips target-leakage columns such as `URLSimilarityIndex` and `TLDLegitimateProb`).
+- Server-side validation: URL syntax verification, binary label validation, duplicate normalization, deterministic balanced subsampling (up to 5,000 nodes), and conflict detection.
 - Dataset registry recording version tags, upload timestamps, file sizes, and SHA-256 checksums.
 - Strict security safeguard: URLs are validated strictly as text strings; no outbound HTTP, DNS, or socket calls are initiated.
+
+### 6B. Safe Website Content Analysis & Formal Fuzzy Validation
+- **Website Content Analysis** (`POST /api/content/analyze`): Extracts static HTML/DOM phishing signals (password inputs, external form actions, hidden iframes, meta-refresh redirects, title-domain brand mismatches, obfuscated JS) via pasted HTML or opt-in SSRF-guarded live fetch (blocks loopback/private/link-local IPs).
+- **Formal Sugeno Rule Validation** (`GET/POST /api/fuzzy/validate`): Mathematically verifies `[0, 1]` bounds, row/column monotonicity, partition of unity ($\sum \mu_k = 1$), full domain coverage, and boundary verdict alignment.
 
 ### 7. Training & Experiment Studio
 - Asynchronous non-blocking background training worker: the Flask web server remains 100% responsive during model training.
