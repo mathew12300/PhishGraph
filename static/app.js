@@ -66,7 +66,7 @@ async function api(path, options = {}) {
     headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(options.body);
   }
-  const response = await fetch(path, { ...options, headers });
+  const response = await fetch(path, { credentials: 'same-origin', ...options, headers });
   if (response.status === 401) {
     window.location.href = '/login';
     throw new Error('Authentication required. Redirecting to sign in...');

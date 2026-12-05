@@ -60,7 +60,19 @@ def _resolve_secret_key(root: Path) -> str:
         secret_file.write_text(new_key, encoding='utf-8')
         return new_key
     except Exception:
-        return secrets.token_hex(32)
+        # Read-only serverless fallback (e.g. Vercel): derive a deployment-consistent key
+        # so multiple serverless containers verify the same signed session cookie.
+        seed_parts = [
+            os.environ.get('VERCEL_GIT_COMMIT_SHA', ''),
+            os.environ.get('VERCEL_PROJECT_PRODUCTION_URL', ''),
+            os.environ.get('VERCEL_URL', ''),
+            str(root),
+        ]
+        metrics_path = root / 'artifacts/metrics.json'
+        if metrics_path.exists():
+            seed_parts.append(hashlib.sha256(metrics_path.read_bytes()).hexdigest())
+        seed_str = '|'.join(seed_parts)
+        return hashlib.sha256(seed_str.encode('utf-8')).hexdigest()
 
 
 def create_app(model=None, database=None, require_auth=True):
@@ -102,6 +114,23 @@ def create_app(model=None, database=None, require_auth=True):
     def http_error(error):
         return jsonify(error=error.description), error.code
 
+    def _current_session_user():
+        uid = session.get('user_id')
+        if not uid:
+            return None
+        user = get_user_by_id(db_path, uid)
+        if user:
+            return user
+        # On ephemeral serverless /tmp DBs (Vercel), trust the HMAC-signed session cookie
+        if (os.environ.get('VERCEL') or str(db_path).startswith('/tmp')) and session.get('username'):
+            return {
+                'id': uid,
+                'username': session.get('username'),
+                'role': session.get('role', 'analyst'),
+                'email': ''
+            }
+        return None
+
     @app.before_request
     def enforce_authentication():
         if not app.config.get('REQUIRE_AUTH', True):
@@ -109,8 +138,7 @@ def create_app(model=None, database=None, require_auth=True):
         public_paths = {'/login', '/register', '/logout', '/api/health'}
         if request.path in public_paths or request.path.startswith('/static/'):
             return None
-        user_id = session.get('user_id')
-        if not user_id or not get_user_by_id(db_path, user_id):
+        if not _current_session_user():
             session.clear()
             if request.path.startswith('/api/'):
                 return jsonify(error='Authentication required. Please sign in.'), 401
@@ -123,7 +151,7 @@ def create_app(model=None, database=None, require_auth=True):
     @app.route('/login', methods=['GET', 'POST'])
     def login_page():
         if request.method == 'GET':
-            if session.get('user_id') and get_user_by_id(db_path, session['user_id']):
+            if _current_session_user():
                 return redirect(url_for('home'))
             return render_template('login.html', mode='login', error=None)
 
@@ -150,7 +178,7 @@ def create_app(model=None, database=None, require_auth=True):
     @app.route('/register', methods=['GET', 'POST'])
     def register_page():
         if request.method == 'GET':
-            if session.get('user_id') and get_user_by_id(db_path, session['user_id']):
+            if _current_session_user():
                 return redirect(url_for('home'))
             return render_template('login.html', mode='register', error=None)
 
@@ -191,8 +219,7 @@ def create_app(model=None, database=None, require_auth=True):
 
     @app.get('/api/auth/me')
     def auth_me():
-        uid = session.get('user_id')
-        user = get_user_by_id(db_path, uid) if uid else None
+        user = _current_session_user()
         if not user and app.config.get('REQUIRE_AUTH', True):
             return jsonify(error='Not authenticated.'), 401
         return jsonify(authenticated=bool(user), user=user)
@@ -202,8 +229,7 @@ def create_app(model=None, database=None, require_auth=True):
     # -------------------------------------------------------------
     @app.get('/')
     def home():
-        uid = session.get('user_id')
-        user = get_user_by_id(db_path, uid) if uid else {'username': 'analyst', 'role': 'analyst'}
+        user = _current_session_user() or {'username': 'analyst', 'role': 'analyst'}
         return render_template('index.html', current_user=user)
 
     @app.get('/report/single/<int:scan_id>')
