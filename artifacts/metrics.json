@@ -42,6 +42,7 @@
       "f1": 1.0,
       "accuracy": 1.0,
       "roc_auc": 1.0,
+      "brier_score": 0.0,
       "confusion_matrix": [
         [
           488,
@@ -59,6 +60,7 @@
       "f1": 1.0,
       "accuracy": 1.0,
       "roc_auc": 1.0,
+      "brier_score": 0.0002,
       "confusion_matrix": [
         [
           488,
@@ -76,6 +78,7 @@
       "f1": 0.9745,
       "accuracy": 0.9736,
       "roc_auc": 1.0,
+      "brier_score": 0.0881,
       "confusion_matrix": [
         [
           462,
@@ -93,6 +96,7 @@
       "f1": 1.0,
       "accuracy": 1.0,
       "roc_auc": 1.0,
+      "brier_score": 0.1079,
       "confusion_matrix": [
         [
           488,

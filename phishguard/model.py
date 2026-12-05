@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import joblib
 import numpy as np
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
@@ -44,13 +45,17 @@ class Detector:
         # Fair labeled-data budget for supervised baselines; graph also sees unlabeled features.
         known = self.visible_y != -1
         self.baseline = LogisticRegression(max_iter=1000, random_state=seed).fit(self.x[known], self.y[known])
-        self.rf = RandomForestClassifier(
+        rf_base = RandomForestClassifier(
             n_estimators=200,
             max_depth=14,
             min_samples_leaf=2,
             class_weight='balanced',
             random_state=seed,
-        ).fit(self.x[known], self.y[known])
+        )
+        if int(np.sum(known)) >= 30 and min(int(np.sum(self.y[known] == 0)), int(np.sum(self.y[known] == 1))) >= 3:
+            self.rf = CalibratedClassifierCV(rf_base, method='sigmoid', cv=3).fit(self.x[known], self.y[known])
+        else:
+            self.rf = rf_base.fit(self.x[known], self.y[known])
         return self
 
     def predict(self, url, k_neighbors=6):
@@ -185,6 +190,7 @@ class Detector:
             'predicted_class': binary_class(score),
             'graph_score': round(p * 100, 2),
             'rf_score': round(rf_prob * 100, 2),
+            'calibrated_probability': round(rf_prob * 100, 2),
             'lexical_score': round(lexical * 100, 2),
             'explanation_summary': explanation_summary,
             'features': f,

@@ -324,7 +324,10 @@ function renderSingleResult(res) {
   const classPill = $('predicted-class-pill');
   if (classPill) {
     const cls = res.predicted_class || (res.risk_score >= 50 ? 'Phishing' : 'Legitimate');
-    classPill.textContent = `Class: ${cls}`;
+    const calText = typeof res.calibrated_probability === 'number'
+      ? ` · Calibrated Prob: ${res.calibrated_probability.toFixed(1)}%`
+      : '';
+    classPill.textContent = `Class: ${cls}${calText}`;
     classPill.className = 'pill ' + (cls === 'Phishing' ? 'badge-high' : 'badge-low');
   }
 
@@ -1636,6 +1639,25 @@ function initContentAnalyzer() {
       if (badge) {
         badge.textContent = data.content_verdict;
         badge.className = 'badge ' + getBadgeClass(data.content_verdict);
+      }
+      const tlsBox = $('content-tls-meta');
+      if (tlsBox) {
+        const meta = data.fetch_meta;
+        if (meta) {
+          const tls = meta.tls || {};
+          const hdrs = meta.security_headers || {};
+          const tlsText = tls.tls_valid
+            ? `TLS Valid (Issuer: ${escapeHtml(tls.issuer_org)}, Age: ${tls.days_since_issued ?? '?'}d, Remaining: ${tls.days_remaining ?? '?'}d)`
+            : `TLS: ${escapeHtml(tls.error || 'Unavailable')}`;
+          const hdrText = `HSTS: ${hdrs.hsts ? 'Yes' : 'No'} | CSP: ${hdrs.csp ? 'Yes' : 'No'} | X-Frame: ${hdrs.x_frame_options ? 'Yes' : 'No'}`;
+          const wafText = meta.waf_blocked
+            ? `<div style="color:var(--risk-review); margin-top:4px;"><strong>WAF/Bot Gate:</strong> ${escapeHtml(meta.waf_reason)}</div>`
+            : '';
+          tlsBox.innerHTML = `<div><strong>TLS &amp; HTTP Telemetry:</strong> ${tlsText}</div><div class="mt-1">${hdrText}</div>${wafText}`;
+          tlsBox.hidden = false;
+        } else {
+          tlsBox.hidden = true;
+        }
       }
       const list = $('content-signals-list');
       if (list) {

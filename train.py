@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import numpy as np
 from sklearn.model_selection import GroupShuffleSplit
-from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, confusion_matrix
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, confusion_matrix, brier_score_loss
 from phishguard.datasets import parse_and_clean_dataset, registrable_domain
 from phishguard.features import extract, NAMES
 from phishguard.model import Detector
@@ -28,6 +28,7 @@ def metrics(y, scores):
                for name, fn in [('precision', precision_score), ('recall', recall_score), ('f1', f1_score)]},
             'accuracy': round(float(accuracy_score(y, predicted)), 4),
             'roc_auc': round(float(roc_auc_score(y, scores)), 4),
+            'brier_score': round(float(brier_score_loss(y, np.clip(scores, 0.0, 1.0))), 4),
             'confusion_matrix': confusion_matrix(y, predicted, labels=[0, 1]).tolist()}
 
 def _registrable_group(host: str) -> str:

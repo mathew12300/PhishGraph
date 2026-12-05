@@ -6,6 +6,8 @@ HTML fetching (no JavaScript execution, strict private-IP blocking, size & timeo
 import ipaddress
 import re
 import socket
+import ssl
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
@@ -169,14 +171,72 @@ def validate_safe_fetch_target(url: str) -> str:
     return url
 
 
+def inspect_tls_certificate(hostname: str, port: int = 443, timeout: float = 4.0) -> Dict[str, Any]:
+    """Passively inspect X.509 TLS certificate metadata on an SSRF-validated public host."""
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((hostname, port), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=hostname) as ssock:
+                cert = ssock.getpeercert()
+                cipher = ssock.cipher()
+        if not cert:
+            return {'tls_valid': False, 'error': 'No peer certificate presented'}
+
+        issuer_dict = dict(x[0] for x in cert.get('issuer', ()))
+        subject_dict = dict(x[0] for x in cert.get('subject', ()))
+        not_before_str = cert.get('notBefore', '')
+        not_after_str = cert.get('notAfter', '')
+
+        now = datetime.now(timezone.utc)
+        days_since_issued = None
+        days_remaining = None
+        if not_before_str:
+            nb = datetime.strptime(not_before_str, '%b %d %H:%M:%S %Y %Z').replace(tzinfo=timezone.utc)
+            days_since_issued = (now - nb).days
+        if not_after_str:
+            na = datetime.strptime(not_after_str, '%b %d %H:%M:%S %Y %Z').replace(tzinfo=timezone.utc)
+            days_remaining = (na - now).days
+
+        return {
+            'tls_valid': True,
+            'issuer_org': issuer_dict.get('organizationName') or issuer_dict.get('commonName', 'Unknown'),
+            'subject_cn': subject_dict.get('commonName', hostname),
+            'days_since_issued': days_since_issued,
+            'days_remaining': days_remaining,
+            'newly_issued_cert': bool(days_since_issued is not None and days_since_issued < 14),
+            'cipher_suite': cipher[0] if cipher else None,
+        }
+    except Exception as exc:
+        return {'tls_valid': False, 'error': str(exc)[:140]}
+
+
+def _extract_security_headers(headers_obj) -> Dict[str, bool]:
+    """Check presence of standard defensive HTTP security headers."""
+    if not headers_obj:
+        return {'hsts': False, 'csp': False, 'x_frame_options': False}
+    return {
+        'hsts': bool(headers_obj.get('Strict-Transport-Security')),
+        'csp': bool(headers_obj.get('Content-Security-Policy')),
+        'x_frame_options': bool(headers_obj.get('X-Frame-Options')),
+    }
+
+
 def fetch_html_safely(url: str, timeout: float = 5.0, max_bytes: int = 512 * 1024) -> Tuple[str, Dict[str, Any]]:
-    """Fetch static HTML safely with SSRF checks, bounded timeout, and max byte cap."""
+    """Fetch static HTML safely with SSRF checks, bounded timeout, and graceful WAF/TLS reporting."""
     safe_url = validate_safe_fetch_target(url)
+    parsed = urlsplit(safe_url)
+    tls_info = (
+        inspect_tls_certificate(parsed.hostname, port=parsed.port or 443)
+        if parsed.scheme == 'https' and parsed.hostname else {'tls_valid': False, 'error': 'Plain HTTP (no TLS)'}
+    )
+
     req = Request(
         safe_url,
         headers={
-            'User-Agent': 'PhishGraph-StaticInspector/1.0 (+passive-html-only)',
-            'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
+            'User-Agent': 'Mozilla/5.0 (compatible; PhishGraph-StaticInspector/2.0)',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Cache-Control': 'no-cache',
         },
         method='GET'
     )
@@ -185,6 +245,7 @@ def fetch_html_safely(url: str, timeout: float = 5.0, max_bytes: int = 512 * 102
             final_url = resp.geturl()
             validate_safe_fetch_target(final_url)
             content_type = resp.headers.get('Content-Type', '')
+            sec_headers = _extract_security_headers(resp.headers)
             raw_bytes = resp.read(max_bytes + 1)
             truncated = len(raw_bytes) > max_bytes
             if truncated:
@@ -196,10 +257,28 @@ def fetch_html_safely(url: str, timeout: float = 5.0, max_bytes: int = 512 * 102
                 'content_type': content_type,
                 'bytes_read': len(raw_bytes),
                 'truncated': truncated,
+                'waf_blocked': False,
+                'security_headers': sec_headers,
+                'tls': tls_info,
             }
             return html_text, meta
-    except (HTTPError, URLError, TimeoutError, OSError) as exc:
-        raise ValueError(f'Unable to fetch page content safely: {exc}') from exc
+    except HTTPError as http_err:
+        # Do not bypass anti-bot/WAF gates (401/403/429/503); return TLS + header telemetry instead
+        sec_headers = _extract_security_headers(getattr(http_err, 'headers', None))
+        meta = {
+            'status_code': http_err.code,
+            'final_url': safe_url,
+            'content_type': getattr(http_err.headers, 'get', lambda *_: '')('Content-Type', ''),
+            'bytes_read': 0,
+            'truncated': False,
+            'waf_blocked': http_err.code in (401, 403, 429, 503),
+            'waf_reason': f'HTTP {http_err.code}: {http_err.reason} (WAF/anti-bot protection or access restriction; HTML body not fetched)',
+            'security_headers': sec_headers,
+            'tls': tls_info,
+        }
+        return '', meta
+    except (URLError, TimeoutError, OSError) as exc:
+        raise ValueError(f'Unable to reach host safely: {exc}') from exc
 
 
 def analyze_html_content(html_text: str, url: str = '') -> Dict[str, Any]:
@@ -298,3 +377,52 @@ def analyze_html_content(html_text: str, url: str = '') -> Dict[str, Any]:
         'signals': signals,
         'matched_title_brands': matched_title_brands,
     }
+
+
+def analyze_live_url(url: str) -> Dict[str, Any]:
+    """Perform SSRF-safe HTML, HTTP security header, and TLS certificate inspection."""
+    html_text, meta = fetch_html_safely(url)
+    host = (urlsplit(url).hostname or '').lower()
+    tls = meta.get('tls', {})
+    sec_headers = meta.get('security_headers', {})
+
+    if html_text and html_text.strip():
+        analysis = analyze_html_content(html_text, url=url)
+    else:
+        analysis = {
+            'host': host or 'unknown',
+            'page_title': meta.get('waf_reason') or f"HTTP {meta.get('status_code', 'N/A')} (No HTML body)",
+            'content_risk_score': 0.0,
+            'content_verdict': 'Suspicious' if meta.get('waf_blocked') else 'Legitimate',
+            'features': {},
+            'signals': [],
+            'matched_title_brands': [],
+        }
+
+    # Append passive TLS / security header observations
+    extra_signals = list(analysis['signals'])
+    if tls.get('tls_valid') and tls.get('newly_issued_cert'):
+        extra_signals.append({
+            'signal': f"Newly issued TLS certificate ({tls.get('days_since_issued')} days old, issuer: {tls.get('issuer_org')})",
+            'weight': 0.20
+        })
+    elif not tls.get('tls_valid') and urlsplit(url).scheme == 'https':
+        extra_signals.append({
+            'signal': f"TLS certificate verification issue: {tls.get('error', 'unverified')}",
+            'weight': 0.25
+        })
+    if not sec_headers.get('hsts') and not sec_headers.get('csp') and not meta.get('waf_blocked'):
+        extra_signals.append({
+            'signal': 'Missing defensive HTTP security headers (HSTS & CSP)',
+            'weight': 0.05
+        })
+
+    total_risk = min(1.0, sum(s['weight'] for s in extra_signals))
+    analysis['signals'] = extra_signals
+    analysis['content_risk_score'] = round(total_risk * 100, 2)
+    analysis['content_verdict'] = (
+        'Phishing' if total_risk >= 0.65
+        else ('Suspicious' if (total_risk >= 0.35 or meta.get('waf_blocked')) else 'Legitimate')
+    )
+    analysis['fetch_meta'] = meta
+    return analysis

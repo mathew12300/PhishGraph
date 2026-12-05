@@ -21,7 +21,7 @@ from phishguard.database import (
     clear_all_history, delete_scan_record, update_scan_triage, get_triage_queue,
     create_user, authenticate_user, get_user_by_id
 )
-from phishguard.content import analyze_html_content, fetch_html_safely
+from phishguard.content import analyze_html_content, analyze_live_url
 from phishguard.datasets import validate_and_register_dataset, list_datasets
 from phishguard.features import FEATURE_INFO, parse_url
 from phishguard.fuzzy import (
@@ -504,23 +504,19 @@ def create_app(model=None, database=None, require_auth=True):
         html_val = body.get('html') or ''
         fetch_live = bool(body.get('fetch_live', False))
 
-        fetch_meta = None
         if not html_val and fetch_live:
             if not url_val:
                 return jsonify(error='Provide a valid HTTP(S) URL for live HTML inspection.'), 400
             try:
                 canonical, _ = parse_url(url_val)
-                html_val, fetch_meta = fetch_html_safely(canonical)
+                return jsonify(analyze_live_url(canonical))
             except ValueError as err:
                 return jsonify(error=str(err)), 400
         elif not html_val:
             return jsonify(error='Provide HTML source code or enable opt-in live HTML fetch.'), 400
 
         try:
-            analysis = analyze_html_content(html_val, url=url_val)
-            if fetch_meta:
-                analysis['fetch_meta'] = fetch_meta
-            return jsonify(analysis)
+            return jsonify(analyze_html_content(html_val, url=url_val))
         except ValueError as err:
             return jsonify(error=str(err)), 400
 
